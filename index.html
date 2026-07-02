@@ -132,17 +132,29 @@
       width: 100vw; height: 100vh;
       background: rgba(0,0,0,0.92);
       z-index: 99999;
-      justify-content: center;
-      align-items: center;
+      overflow: hidden;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
     }
     .img-lightbox.show {
+      display: block;
+    }
+    .img-lightbox-img-wrap {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
       display: flex;
+      justify-content: center;
+      align-items: center;
     }
     .img-lightbox img {
       max-width: 95vw;
       max-height: 95vh;
       object-fit: contain;
+      transform-origin: center center;
       box-shadow: 0 4px 30px rgba(0,0,0,0.5);
+      pointer-events: none;
     }
     .img-lightbox-close {
       position: fixed;
@@ -387,25 +399,147 @@
   <footer class="footer">技术支持:信息中心</footer>
 <div class="img-lightbox" id="lightbox">
     <div class="img-lightbox-close" id="lightbox-close">&times;</div>
-    <img id="lightbox-img" src="" alt="证明文件放大" />
+    <div class="img-lightbox-img-wrap" id="lightbox-wrap">
+      <img id="lightbox-img" src="" alt="证明文件放大" />
+    </div>
   </div>
   <script>
   (function() {
     var lb = document.getElementById('lightbox');
     var lbImg = document.getElementById('lightbox-img');
+    var lbWrap = document.getElementById('lightbox-wrap');
     var lbClose = document.getElementById('lightbox-close');
     var proofImg = document.querySelector('.proof-img');
+
+    var scale = 1, startScale = 1;
+    var tx = 0, ty = 0, startTX = 0, startTY = 0;
+    var pinchStartDist = 0;
+    var isDragging = false;
+    var lastTouchX = 0, lastTouchY = 0;
+    var lastTapTime = 0;
+    var initialFit = true;
+
+    function updateTransform(smooth) {
+      if (smooth) {
+        lbImg.style.transition = 'transform 0.25s ease-out';
+        setTimeout(function(){ lbImg.style.transition = 'none'; }, 260);
+      } else {
+        lbImg.style.transition = 'none';
+      }
+      lbImg.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+    }
+
+    function resetZoom() {
+      scale = 1; tx = 0; ty = 0; initialFit = true;
+      updateTransform(true);
+    }
+
+    function getDist(t1, t2) {
+      var dx = t1.clientX - t2.clientX;
+      var dy = t1.clientY - t2.clientY;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    function getMid(t1, t2) {
+      return { x: (t1.clientX + t2.clientX) / 2, y: (t1.clientY + t2.clientY) / 2 };
+    }
+
     if (proofImg && lb) {
       proofImg.addEventListener('click', function() {
         lbImg.src = proofImg.src;
+        resetZoom();
         lb.classList.add('show');
+        document.body.style.overflow = 'hidden';
       });
-      lbClose.addEventListener('click', function() {
+
+      function closeLB() {
         lb.classList.remove('show');
+        document.body.style.overflow = '';
+        resetZoom();
+      }
+
+      lbClose.addEventListener('click', closeLB);
+
+      // Touch events for pinch-zoom and pan
+      lb.addEventListener('touchstart', function(e) {
+        if (e.target === lbClose) return;
+        e.preventDefault();
+        var touches = e.touches;
+        if (touches.length === 1) {
+          isDragging = true;
+          lastTouchX = touches[0].clientX;
+          lastTouchY = touches[0].clientY;
+          startTX = tx; startTY = ty;
+        } else if (touches.length === 2) {
+          isDragging = false;
+          pinchStartDist = getDist(touches[0], touches[1]);
+          startScale = scale;
+          var mid = getMid(touches[0], touches[1]);
+          lastTouchX = mid.x; lastTouchY = mid.y;
+        }
+      }, { passive: false });
+
+      lb.addEventListener('touchmove', function(e) {
+        if (e.target === lbClose) return;
+        e.preventDefault();
+        var touches = e.touches;
+        if (touches.length === 1 && isDragging) {
+          tx = startTX + (touches[0].clientX - lastTouchX);
+          ty = startTY + (touches[0].clientY - lastTouchY);
+          updateTransform(false);
+        } else if (touches.length === 2) {
+          var newDist = getDist(touches[0], touches[1]);
+          if (pinchStartDist > 0) {
+            scale = Math.max(0.5, Math.min(5, startScale * (newDist / pinchStartDist)));
+            initialFit = false;
+            updateTransform(false);
+          }
+        }
+      }, { passive: false });
+
+      lb.addEventListener('touchend', function(e) {
+        isDragging = false;
+        pinchStartDist = 0;
+        if (e.touches.length === 0) {
+          startTX = tx; startTY = ty; startScale = scale;
+        }
       });
+
+      lb.addEventListener('touchcancel', function() {
+        isDragging = false;
+        pinchStartDist = 0;
+      });
+
+      // Double-tap to toggle zoom
       lb.addEventListener('click', function(e) {
-        if (e.target === lb) { lb.classList.remove('show'); }
+        if (e.target === lbClose || e.target === lbWrap || e.target === lbImg) {
+          if (e.target === lbWrap) { closeLB(); return; }
+        }
+        if (e.target === lb) {
+          closeLB(); return;
+        }
+        var now = Date.now();
+        if (now - lastTapTime < 300) {
+          // Double tap
+          e.preventDefault();
+          if (scale > 1.1) {
+            resetZoom();
+          } else {
+            scale = 2.5; initialFit = false;
+            updateTransform(true);
+          }
+        }
+        lastTapTime = now;
       });
+
+      // Mouse wheel zoom for desktop
+      lb.addEventListener('wheel', function(e) {
+        e.preventDefault();
+        var delta = e.deltaY > 0 ? 0.9 : 1.1;
+        scale = Math.max(0.5, Math.min(5, scale * delta));
+        initialFit = false;
+        updateTransform(false);
+      }, { passive: false });
     }
   })();
   </script>
